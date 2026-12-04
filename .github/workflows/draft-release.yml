@@ -1,0 +1,243 @@
+name: Production Release Drafter
+
+on:
+  workflow_dispatch:
+    inputs:
+      version_tag:
+        description: 'Release Tag (defaults to v<Directory.Build.props Version>, e.g. v1.0.0)'
+        required: false
+        default: ''
+      prerelease:
+        description: 'Mark draft as pre-release'
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: write
+
+jobs:
+  build-native:
+    name: Build Native (${{ matrix.id }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - id: win-x64
+            os: windows-latest
+            arch: x64
+          - id: win-x86
+            os: windows-latest
+            arch: x86
+          - id: linux-x64
+            os: ubuntu-latest
+            arch: x64
+          - id: linux-arm64
+            os: ubuntu-24.04-arm
+            arch: arm64
+    runs-on: ${{ matrix.os }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Resolve Version
+        id: ver
+        shell: bash
+        run: |
+          DEFAULT_VER=$(grep -oPm1 "(?<=<Version)[^>]*>([^<]+)" Directory.Build.props | sed 's/.*>//' || echo "1.0.0")
+          INPUT_TAG="${{ github.event.inputs.version_tag }}"
+          VER="${INPUT_TAG#v}"
+          VER="${VER:-$DEFAULT_VER}"
+          echo "version=${VER}" >> "$GITHUB_OUTPUT"
+
+      - name: Windows Media Foundation feature (needed by the MF test)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          if (-not (Test-Path "$env:SystemRoot\System32\mfplat.dll")) {
+            Install-WindowsFeature Server-Media-Foundation | Out-Null
+          }
+
+      - name: Linux build tools and PipeWire headers
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ninja-build libpipewire-0.3-dev libspa-0.2-dev
+
+      - name: Build, test & stage (${{ matrix.id }})
+        shell: bash
+        run: |
+          python scripts/build.py "arch:${{ matrix.arch }}" target:native conf:release
+          python scripts/test.py  "arch:${{ matrix.arch }}" conf:release
+
+      - name: Package native archive (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $id = "${{ matrix.id }}"
+          $ver = "${{ steps.ver.outputs.version }}"
+          $root = ".temp/pkg/SharpCam-native-v$ver-$id"
+          New-Item -ItemType Directory -Force "$root", "dist/release/archives" | Out-Null
+          Copy-Item "dist/release/native/$id/*" $root -Recurse -Force
+          Copy-Item "LICENSE" $root
+          Compress-Archive -Path $root -DestinationPath "dist/release/archives/SharpCam-native-v$ver-$id.zip" -Force
+
+      - name: Package native archive (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          id="${{ matrix.id }}"
+          ver="${{ steps.ver.outputs.version }}"
+          root=".temp/pkg/SharpCam-native-v${ver}-${id}"
+          mkdir -p "${root}/include/sharpcam" "${root}/symbols" dist/release/archives
+          cp src/Native/include/sharpcam/sharpcam.h "${root}/include/sharpcam/"
+          cp LICENSE "${root}/"
+          so="$(readlink -f ".temp/cmake/${id}/bin/libsharpcam.so")"
+          objcopy --only-keep-debug "${so}" "${root}/symbols/libsharpcam.so.debug"
+          cp "${so}" "${root}/libsharpcam.so"
+          strip --strip-unneeded "${root}/libsharpcam.so"
+          objcopy --add-gnu-debuglink="${root}/symbols/libsharpcam.so.debug" "${root}/libsharpcam.so"
+          tar -C .temp/pkg -czf "dist/release/archives/SharpCam-native-v${ver}-${id}.tar.gz" "SharpCam-native-v${ver}-${id}"
+          # Replace staged copy with stripped binary so SharpCam.dll stays small.
+          cp "${root}/libsharpcam.so" ".temp/native/release/${id}/libsharpcam.so"
+
+      - name: Stash staged library for .NET package
+        uses: actions/upload-artifact@v4
+        with:
+          name: staged-native-${{ matrix.id }}
+          path: .temp/native/release/${{ matrix.id }}
+          retention-days: 1
+          if-no-files-found: error
+
+      - name: Stash native release archive
+        uses: actions/upload-artifact@v4
+        with:
+          name: staged-release-${{ matrix.id }}
+          path: dist/release/archives/SharpCam-native-*
+          retention-days: 1
+          if-no-files-found: error
+
+  create-draft-release:
+    name: Build .NET Package & Create Draft Release
+    needs: build-native
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup .NET SDK
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Determine Version, Tag & Release Notes
+        id: vars
+        run: |
+          DEFAULT_VER=$(grep -oPm1 "(?<=<Version)[^>]*>([^<]+)" Directory.Build.props | sed 's/.*>//' || echo "1.0.0")
+          INPUT_TAG="${{ github.event.inputs.version_tag }}"
+          if [ -n "$INPUT_TAG" ]; then
+            TAG="$INPUT_TAG"
+            VER="${INPUT_TAG#v}"
+          else
+            VER="$DEFAULT_VER"
+            TAG="v${VER}"
+          fi
+          TITLE="SharpCam ${TAG}"
+          echo "version=${VER}" >> "$GITHUB_OUTPUT"
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "title=${TITLE}" >> "$GITHUB_OUTPUT"
+
+          PREV_TAG=$(git describe --tags --abbrev=0 2>/dev/null || echo "")
+          COMMITS=""
+          if [ -n "$PREV_TAG" ]; then
+            COMMITS=$(git log "${PREV_TAG}..HEAD" --pretty=format:"* [%s](https://github.com/${{ github.repository }}/commit/%H)")
+            CHANGELOG_URL="https://github.com/${{ github.repository }}/compare/${PREV_TAG}...${TAG}"
+          fi
+          if [ -z "$COMMITS" ]; then
+            COMMITS=$(git log -n 10 --pretty=format:"* [%s](https://github.com/${{ github.repository }}/commit/%H)")
+            CHANGELOG_URL="https://github.com/${{ github.repository }}/commits/${TAG}"
+          fi
+
+          {
+            echo "${COMMITS}"
+            echo ""
+            echo "**Full Changelog**: ${CHANGELOG_URL}"
+          } > release_body.md
+
+      - name: Download staged native libraries
+        uses: actions/download-artifact@v4
+        with:
+          pattern: staged-native-*
+          path: .temp/native/release
+          merge-multiple: false
+
+      - name: Arrange staged native folders
+        run: |
+          for d in .temp/native/release/staged-native-*; do
+            rid="${d#.temp/native/release/staged-native-}"
+            mv "$d" ".temp/native/release/${rid}"
+          done
+          ls -la .temp/native/release/*
+
+      - name: Build & pack multi-RID SharpCam (.NET)
+        run: python scripts/build.py target:dotnet,pack conf:release "version:${{ steps.vars.outputs.version }}"
+
+      - name: Collect managed release assets (before single-RID NativeAOT smoke test)
+        run: |
+          mkdir -p release_assets
+          cp dist/release/dotnet/SharpCam.dll release_assets/
+          cp dist/release/dotnet/SharpCam.xml release_assets/
+          cp dist/release/nuget/*.nupkg release_assets/
+
+      - name: NativeAOT smoke test (linux-x64)
+        run: |
+          sudo apt-get update && sudo apt-get install -y clang zlib1g-dev
+          dotnet publish examples/DotNetColorBar/DotNetColorBar.csproj -c Release -r linux-x64 -p:SharpCamRids=linux-x64 -o .temp/aot
+          set +e
+          ./.temp/aot/dotnet-colorbar
+          code=$?
+          set -e
+          test "$code" = "1"
+
+      - name: Download native release archives
+        uses: actions/download-artifact@v4
+        with:
+          pattern: staged-release-*
+          path: release_assets
+          merge-multiple: true
+
+      - name: Generate SHA256 Checksums
+        working-directory: release_assets
+        run: |
+          sha256sum * > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Upload Release Bundle Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: SharpCam-${{ steps.vars.outputs.tag }}-release
+          path: release_assets/*
+          retention-days: 90
+
+      - name: Create Production Draft Release on GitHub
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.vars.outputs.tag }}
+          name: ${{ steps.vars.outputs.title }}
+          draft: true
+          prerelease: ${{ inputs.prerelease }}
+          files: release_assets/*
+          body_path: release_body.md

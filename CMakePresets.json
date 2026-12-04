@@ -1,0 +1,92 @@
+{
+  "version": 6,
+  "cmakeMinimumRequired": { "major": 3, "minor": 25, "patch": 0 },
+  "configurePresets": [
+    {
+      "name": "base-release",
+      "hidden": true,
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/.temp/cmake/${presetName}",
+      "cacheVariables": { "CMAKE_BUILD_TYPE": "Release" }
+    },
+    {
+      "name": "base-debug",
+      "hidden": true,
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/.temp/cmake/${presetName}",
+      "cacheVariables": { "CMAKE_BUILD_TYPE": "Debug" }
+    },
+    {
+      "name": "win-x64",
+      "inherits": "base-release",
+      "displayName": "Windows x64 Release",
+      "architecture": { "value": "x64", "strategy": "external" },
+      "condition": { "type": "equals", "lhs": "${hostSystemName}", "rhs": "Windows" }
+    },
+    {
+      "name": "win-x64-debug",
+      "inherits": "base-debug",
+      "displayName": "Windows x64 Debug",
+      "architecture": { "value": "x64", "strategy": "external" },
+      "condition": { "type": "equals", "lhs": "${hostSystemName}", "rhs": "Windows" }
+    },
+    {
+      "name": "win-x86",
+      "inherits": "base-release",
+      "displayName": "Windows x86 Release (sharpcam_x86.dll)",
+      "architecture": { "value": "x86", "strategy": "external" },
+      "condition": { "type": "equals", "lhs": "${hostSystemName}", "rhs": "Windows" }
+    },
+    {
+      "name": "win-x86-debug",
+      "inherits": "base-debug",
+      "displayName": "Windows x86 Debug (sharpcam_x86.dll)",
+      "architecture": { "value": "x86", "strategy": "external" },
+      "condition": { "type": "equals", "lhs": "${hostSystemName}", "rhs": "Windows" }
+    },
+    {
+      "name": "linux-x64",
+      "inherits": "base-release",
+      "displayName": "Linux x86_64 Release",
+      "condition": { "type": "equals", "lhs": "${hostSystemName}", "rhs": "Linux" }
+    },
+    {
+      "name": "linux-x64-debug",
+      "inherits": "base-debug",
+      "displayName": "Linux x86_64 Debug",
+      "condition": { "type": "equals", "lhs": "${hostSystemName}", "rhs": "Linux" }
+    },
+    {
+      "name": "linux-arm64",
+      "inherits": "base-release",
+      "displayName": "Linux aarch64 Release",
+      "condition": { "type": "equals", "lhs": "${hostSystemName}", "rhs": "Linux" }
+    },
+    {
+      "name": "linux-arm64-debug",
+      "inherits": "base-debug",
+      "displayName": "Linux aarch64 Debug",
+      "condition": { "type": "equals", "lhs": "${hostSystemName}", "rhs": "Linux" }
+    }
+  ],
+  "buildPresets": [
+    { "name": "win-x64", "configurePreset": "win-x64" },
+    { "name": "win-x64-debug", "configurePreset": "win-x64-debug" },
+    { "name": "win-x86", "configurePreset": "win-x86" },
+    { "name": "win-x86-debug", "configurePreset": "win-x86-debug" },
+    { "name": "linux-x64", "configurePreset": "linux-x64" },
+    { "name": "linux-x64-debug", "configurePreset": "linux-x64-debug" },
+    { "name": "linux-arm64", "configurePreset": "linux-arm64" },
+    { "name": "linux-arm64-debug", "configurePreset": "linux-arm64-debug" }
+  ],
+  "testPresets": [
+    { "name": "win-x64", "configurePreset": "win-x64", "output": { "outputOnFailure": true } },
+    { "name": "win-x64-debug", "configurePreset": "win-x64-debug", "output": { "outputOnFailure": true } },
+    { "name": "win-x86", "configurePreset": "win-x86", "output": { "outputOnFailure": true } },
+    { "name": "win-x86-debug", "configurePreset": "win-x86-debug", "output": { "outputOnFailure": true } },
+    { "name": "linux-x64", "configurePreset": "linux-x64", "output": { "outputOnFailure": true } },
+    { "name": "linux-x64-debug", "configurePreset": "linux-x64-debug", "output": { "outputOnFailure": true } },
+    { "name": "linux-arm64", "configurePreset": "linux-arm64", "output": { "outputOnFailure": true } },
+    { "name": "linux-arm64-debug", "configurePreset": "linux-arm64-debug", "output": { "outputOnFailure": true } }
+  ]
+}

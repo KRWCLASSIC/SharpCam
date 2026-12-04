@@ -1,0 +1,161 @@
+name: Manual Cross-Platform Builder
+
+on:
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      conf:
+        description: 'Build Configuration'
+        required: true
+        default: 'release'
+        type: choice
+        options:
+          - release
+          - debug
+          - all
+      platform:
+        description: 'Target Platform'
+        required: true
+        default: 'both'
+        type: choice
+        options:
+          - both
+          - windows
+          - linux
+
+permissions:
+  contents: read
+
+jobs:
+  native:
+    name: Build & Test Native (${{ matrix.id }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - id: win-x64
+            os: windows-latest
+            platform: windows
+            arch: x64
+          - id: win-x86
+            os: windows-latest
+            platform: windows
+            arch: x86
+          - id: linux-x64
+            os: ubuntu-latest
+            platform: linux
+            arch: x64
+          - id: linux-arm64
+            os: ubuntu-24.04-arm
+            platform: linux
+            arch: arm64
+    runs-on: ${{ matrix.os }}
+    if: >-
+      github.event_name == 'pull_request' ||
+      inputs.platform == 'both' ||
+      inputs.platform == matrix.platform
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Windows Media Foundation feature (needed by the MF test)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          if (-not (Test-Path "$env:SystemRoot\System32\mfplat.dll")) {
+            Install-WindowsFeature Server-Media-Foundation | Out-Null
+          }
+
+      - name: Linux build tools and PipeWire headers
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ninja-build libpipewire-0.3-dev libspa-0.2-dev
+
+      - name: Build & test native (${{ matrix.id }})
+        shell: bash
+        run: |
+          CONF="${{ inputs.conf || 'release' }}"
+          python scripts/build.py "arch:${{ matrix.arch }}" target:native "conf:${CONF}"
+          python scripts/test.py  "arch:${{ matrix.arch }}" "conf:${CONF}"
+
+      - name: Upload staged native library (Release)
+        if: (inputs.conf || 'release') == 'release' || (inputs.conf || 'release') == 'all'
+        uses: actions/upload-artifact@v4
+        with:
+          name: staged-${{ matrix.id }}
+          path: .temp/native/release/${{ matrix.id }}
+          retention-days: 1
+          if-no-files-found: error
+
+      - name: Upload native dist (${{ matrix.id }})
+        uses: actions/upload-artifact@v4
+        with:
+          name: SharpCam-native-${{ matrix.id }}
+          path: dist/*/native/${{ matrix.id }}
+          retention-days: 30
+
+  dotnet:
+    name: Build .NET Package & NativeAOT Check
+    needs: native
+    runs-on: ubuntu-latest
+    if: (inputs.conf || 'release') == 'release' || (inputs.conf || 'release') == 'all'
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup .NET SDK
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Collect staged native libraries
+        uses: actions/download-artifact@v4
+        with:
+          pattern: staged-*
+          path: .temp/native/release
+          merge-multiple: false
+
+      - name: Arrange staged native folders
+        run: |
+          for d in .temp/native/release/staged-*; do
+            [ -d "$d" ] || continue
+            rid="${d#.temp/native/release/staged-}"
+            mv "$d" ".temp/native/release/${rid}"
+          done
+          ls -la .temp/native/release/*
+
+      - name: Build & pack SharpCam (.NET)
+        run: python scripts/build.py target:dotnet,pack conf:release
+
+      - name: Upload .NET artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: SharpCam-dotnet
+          path: |
+            dist/release/dotnet/*
+            dist/release/nuget/*.nupkg
+          retention-days: 30
+
+      - name: NativeAOT smoke test (linux-x64)
+        if: (inputs.platform || 'both') == 'both' || (inputs.platform || 'both') == 'linux'
+        run: |
+          sudo apt-get update && sudo apt-get install -y clang zlib1g-dev
+          dotnet publish examples/DotNetColorBar/DotNetColorBar.csproj -c Release -r linux-x64 -p:SharpCamRids=linux-x64 -o .temp/aot
+          set +e
+          ./.temp/aot/dotnet-colorbar
+          code=$?
+          set -e
+          test "$code" = "1"

@@ -1,0 +1,40 @@
+# Build intermediates and outputs
+/.temp/
+/dist/
+/build/
+/out/
+/release/
+/artifacts/
+
+# CMake
+CMakeUserPresets.json
+CMakeCache.txt
+CMakeFiles/
+cmake_install.cmake
+compile_commands.json
+
+# .NET
+bin/
+obj/
+*.nupkg
+*.snupkg
+
+# Python
+__pycache__/
+*.py[cod]
+
+# IDEs and OS
+.vs/
+.vscode/
+.idea/
+*.user
+*.suo
+*.swp
+Thumbs.db
+.DS_Store
+
+# Symbols and crash dumps
+*.pdb
+*.ilk
+*.dmp
+*.debug

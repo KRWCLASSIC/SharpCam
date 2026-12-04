@@ -1,0 +1,68 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <LangVersion>latest</LangVersion>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <IsAotCompatible>true</IsAotCompatible>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <GenerateDocumentationFile>true</GenerateDocumentationFile>
+    <AssemblyName>SharpCam</AssemblyName>
+    <RootNamespace>SharpCam</RootNamespace>
+
+    <PackageId>SharpCam</PackageId>
+    <Authors>KRWCLASSIC</Authors>
+    <Description>Universal virtual camera for .NET: Media Foundation (Windows 11), DirectShow (Windows 10) and PipeWire (Linux) behind one API. The native libraries are embedded.</Description>
+    <PackageTags>virtual-camera;webcam;mediafoundation;directshow;pipewire;nativeaot</PackageTags>
+    <PackageLicenseExpression>MIT</PackageLicenseExpression>
+    <PackageReadmeFile>README.md</PackageReadmeFile>
+    <PackageProjectUrl>https://github.com/KRWCLASSIC/SharpCam</PackageProjectUrl>
+    <RepositoryUrl>https://github.com/KRWCLASSIC/SharpCam</RepositoryUrl>
+    <RepositoryType>git</RepositoryType>
+
+    <!--
+      Where the native libraries were staged: <dir>/<rid>/sharpcam.dll (win-x64), <dir>/win-x86/sharpcam_x86.dll,
+      <dir>/linux-x64/libsharpcam.so, <dir>/linux-arm64/libsharpcam.so (CMake 'stage' target or scripts/build.py).
+      SharpCamRids picks what gets embedded, e.g. SharpCamRids=win-x64 for a smaller win-x64 only build.
+      Left empty it embeds every library that was staged; a RID that is named but missing fails the build.
+    -->
+    <_SharpCamConfLower>$([System.String]::Copy('$(Configuration)').ToLowerInvariant())</_SharpCamConfLower>
+    <SharpCamNativeDir Condition="'$(SharpCamNativeDir)' == ''">$(MSBuildThisFileDirectory)..\..\.temp\native\$(_SharpCamConfLower)</SharpCamNativeDir>
+  </PropertyGroup>
+
+  <PropertyGroup Condition="'$(SharpCamRids)' == ''">
+    <SharpCamRidsAuto>true</SharpCamRidsAuto>
+    <SharpCamRids Condition="Exists('$(SharpCamNativeDir)\win-x64\sharpcam.dll')">$(SharpCamRids);win-x64</SharpCamRids>
+    <SharpCamRids Condition="Exists('$(SharpCamNativeDir)\win-x86\sharpcam_x86.dll')">$(SharpCamRids);win-x86</SharpCamRids>
+    <SharpCamRids Condition="Exists('$(SharpCamNativeDir)\linux-x64\libsharpcam.so')">$(SharpCamRids);linux-x64</SharpCamRids>
+    <SharpCamRids Condition="Exists('$(SharpCamNativeDir)\linux-arm64\libsharpcam.so')">$(SharpCamRids);linux-arm64</SharpCamRids>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <None Include="..\..\README.md" Pack="true" PackagePath="\" Visible="false" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <_SharpCamEmbed Include="win-x64"    File="$(SharpCamNativeDir)\win-x64\sharpcam.dll"          Resource="sharpcam/win-x64/sharpcam.dll" />
+    <_SharpCamEmbed Include="win-x86"    File="$(SharpCamNativeDir)\win-x86\sharpcam_x86.dll"      Resource="sharpcam/win-x86/sharpcam.dll" />
+    <_SharpCamEmbed Include="linux-x64"  File="$(SharpCamNativeDir)\linux-x64\libsharpcam.so"      Resource="sharpcam/linux-x64/libsharpcam.so" />
+    <_SharpCamEmbed Include="linux-arm64" File="$(SharpCamNativeDir)\linux-arm64\libsharpcam.so"   Resource="sharpcam/linux-arm64/libsharpcam.so" />
+  </ItemGroup>
+
+  <!-- Embed the selected native binaries as manifest resources of SharpCam.dll. -->
+  <Target Name="SharpCamEmbedNative" BeforeTargets="AssignTargetPaths;PrepareResources;CoreCompile">
+    <ItemGroup>
+      <_SharpCamSelected Include="@(_SharpCamEmbed)" Condition="$([System.String]::Copy(';$(SharpCamRids);').Contains(';%(Identity);'))" />
+    </ItemGroup>
+    <Error Condition="'@(_SharpCamSelected)' == ''"
+           Text="SharpCam: no native library to embed. Run `python scripts/build.py target:native` (or CMake 'stage') or set SharpCamNativeDir (now '$(SharpCamNativeDir)')." />
+    <Error Condition="!Exists('%(_SharpCamSelected.File)')"
+           Text="SharpCam: the native library for '%(_SharpCamSelected.Identity)' is missing: %(_SharpCamSelected.File)" />
+    <ItemGroup>
+      <EmbeddedResource Include="%(_SharpCamSelected.File)" LogicalName="%(_SharpCamSelected.Resource)" Link="native\%(_SharpCamSelected.Identity)\%(Filename)%(Extension)" />
+    </ItemGroup>
+  </Target>
+
+</Project>

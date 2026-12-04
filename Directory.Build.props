@@ -1,0 +1,29 @@
+<Project>
+  <PropertyGroup>
+    <Version Condition="'$(Version)' == ''">1.0.0</Version>
+    <Nullable>enable</Nullable>
+    <LangVersion>latest</LangVersion>
+    <Deterministic>true</Deterministic>
+    <PathMap>$(MSBuildThisFileDirectory)=/sharpcam/</PathMap>
+
+    <!-- Centralized global obj/ and bin/ outside src/ and examples/ -->
+    <UseArtifactsOutput Condition="'$(UseArtifactsOutput)' == ''">true</UseArtifactsOutput>
+    <ArtifactsPath Condition="'$(ArtifactsPath)' == ''">$(MSBuildThisFileDirectory).temp\artifacts</ArtifactsPath>
+  </PropertyGroup>
+
+  <PropertyGroup Condition="'$(Configuration)' == 'Release'">
+    <DebugType>none</DebugType>
+    <DebugSymbols>false</DebugSymbols>
+    <NativeDebugSymbols>false</NativeDebugSymbols>
+    <StripSymbols>true</StripSymbols>
+  </PropertyGroup>
+
+  <!-- Debug Windows NativeAOT: strip absolute drive path in PE RSDS header down to $(AssemblyName).pdb -->
+  <Target Name="StripPdbPathInDebug"
+          BeforeTargets="LinkNative"
+          Condition="'$(Configuration)' == 'Debug' and ('$(RuntimeIdentifier)' == '' or $(RuntimeIdentifier.StartsWith('win'))) and $([MSBuild]::IsOSPlatform('Windows'))">
+    <ItemGroup>
+      <LinkerArg Include="/PDBALTPATH:$(AssemblyName).pdb" />
+    </ItemGroup>
+  </Target>
+</Project>
