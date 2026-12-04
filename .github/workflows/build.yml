@@ -27,33 +27,14 @@ permissions:
   contents: read
 
 jobs:
-  native:
-    name: Build & Test Native (${{ matrix.id }})
+  build-windows:
+    name: Build & Test Native (win-${{ matrix.arch }})
+    if: github.event_name == 'pull_request' || inputs.platform == 'both' || inputs.platform == 'windows'
+    runs-on: windows-latest
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - id: win-x64
-            os: windows-latest
-            platform: windows
-            arch: x64
-          - id: win-x86
-            os: windows-latest
-            platform: windows
-            arch: x86
-          - id: linux-x64
-            os: ubuntu-latest
-            platform: linux
-            arch: x64
-          - id: linux-arm64
-            os: ubuntu-24.04-arm
-            platform: linux
-            arch: arm64
-    runs-on: ${{ matrix.os }}
-    if: >-
-      github.event_name == 'pull_request' ||
-      inputs.platform == 'both' ||
-      inputs.platform == matrix.platform
+        arch: [x64, x86]
 
     steps:
       - name: Checkout repository
@@ -65,20 +46,13 @@ jobs:
           python-version: '3.11'
 
       - name: Windows Media Foundation feature (needed by the MF test)
-        if: runner.os == 'Windows'
         shell: pwsh
         run: |
           if (-not (Test-Path "$env:SystemRoot\System32\mfplat.dll")) {
             Install-WindowsFeature Server-Media-Foundation | Out-Null
           }
 
-      - name: Linux build tools and PipeWire headers
-        if: runner.os == 'Linux'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y ninja-build libpipewire-0.3-dev libspa-0.2-dev
-
-      - name: Build & test native (${{ matrix.id }})
+      - name: Build & test native (win-${{ matrix.arch }})
         shell: bash
         run: |
           CONF="${{ inputs.conf || 'release' }}"
@@ -86,7 +60,58 @@ jobs:
           python scripts/test.py  "arch:${{ matrix.arch }}" "conf:${CONF}"
 
       - name: Upload staged native library (Release)
-        if: (inputs.conf || 'release') == 'release' || (inputs.conf || 'release') == 'all'
+        if: github.event_name == 'pull_request' || inputs.conf == 'release' || inputs.conf == 'all'
+        uses: actions/upload-artifact@v4
+        with:
+          name: staged-win-${{ matrix.arch }}
+          path: .temp/native/release/win-${{ matrix.arch }}
+          retention-days: 1
+          if-no-files-found: error
+
+      - name: Upload native dist (win-${{ matrix.arch }})
+        uses: actions/upload-artifact@v4
+        with:
+          name: SharpCam-native-win-${{ matrix.arch }}
+          path: dist/*/native/win-${{ matrix.arch }}
+          retention-days: 30
+
+  build-linux:
+    name: Build & Test Native (${{ matrix.id }})
+    if: github.event_name == 'pull_request' || inputs.platform == 'both' || inputs.platform == 'linux'
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - id: linux-x64
+            os: ubuntu-latest
+            arch: x64
+          - id: linux-arm64
+            os: ubuntu-24.04-arm
+            arch: arm64
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Linux build tools and PipeWire headers
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ninja-build libpipewire-0.3-dev libspa-0.2-dev
+
+      - name: Build & test native (${{ matrix.id }})
+        run: |
+          CONF="${{ inputs.conf || 'release' }}"
+          python scripts/build.py "arch:${{ matrix.arch }}" target:native "conf:${CONF}"
+          python scripts/test.py  "arch:${{ matrix.arch }}" "conf:${CONF}"
+
+      - name: Upload staged native library (Release)
+        if: github.event_name == 'pull_request' || inputs.conf == 'release' || inputs.conf == 'all'
         uses: actions/upload-artifact@v4
         with:
           name: staged-${{ matrix.id }}
@@ -103,9 +128,9 @@ jobs:
 
   dotnet:
     name: Build .NET Package & NativeAOT Check
-    needs: native
+    needs: [build-windows, build-linux]
+    if: ${{ always() && !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled') && (github.event_name == 'pull_request' || inputs.conf == 'release' || inputs.conf == 'all') }}
     runs-on: ubuntu-latest
-    if: (inputs.conf || 'release') == 'release' || (inputs.conf || 'release') == 'all'
 
     steps:
       - name: Checkout repository
@@ -150,7 +175,7 @@ jobs:
           retention-days: 30
 
       - name: NativeAOT smoke test (linux-x64)
-        if: (inputs.platform || 'both') == 'both' || (inputs.platform || 'both') == 'linux'
+        if: github.event_name == 'pull_request' || inputs.platform == 'both' || inputs.platform == 'linux'
         run: |
           sudo apt-get update && sudo apt-get install -y clang zlib1g-dev
           dotnet publish examples/DotNetColorBar/DotNetColorBar.csproj -c Release -r linux-x64 -p:SharpCamRids=linux-x64 -o .temp/aot

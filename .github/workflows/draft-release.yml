@@ -50,7 +50,7 @@ jobs:
         id: ver
         shell: bash
         run: |
-          DEFAULT_VER=$(grep -oPm1 "(?<=<Version)[^>]*>([^<]+)" Directory.Build.props | sed 's/.*>//' || echo "1.0.0")
+          DEFAULT_VER=$(python -c "import re, pathlib; m = re.search(r'<Version[^>]*>([^<]+)</Version>', pathlib.Path('Directory.Build.props').read_text()); print(m.group(1).strip() if m else '1.0.0')")
           INPUT_TAG="${{ github.event.inputs.version_tag }}"
           VER="${INPUT_TAG#v}"
           VER="${VER:-$DEFAULT_VER}"
@@ -146,7 +146,7 @@ jobs:
       - name: Determine Version, Tag & Release Notes
         id: vars
         run: |
-          DEFAULT_VER=$(grep -oPm1 "(?<=<Version)[^>]*>([^<]+)" Directory.Build.props | sed 's/.*>//' || echo "1.0.0")
+          DEFAULT_VER=$(python -c "import re, pathlib; m = re.search(r'<Version[^>]*>([^<]+)</Version>', pathlib.Path('Directory.Build.props').read_text()); print(m.group(1).strip() if m else '1.0.0')")
           INPUT_TAG="${{ github.event.inputs.version_tag }}"
           if [ -n "$INPUT_TAG" ]; then
             TAG="$INPUT_TAG"
