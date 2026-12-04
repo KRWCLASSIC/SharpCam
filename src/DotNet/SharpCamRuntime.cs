@@ -18,12 +18,29 @@ public static class SharpCamRuntime
 
     private static readonly object Gate = new();
     private static string? s_overridePath;
+    private static string? s_cacheDirOverride;
     private static string? s_loadedPath;
     private static bool s_resolverInstalled;
     private static bool s_verified;
 
     /// <summary>Path of the native library that is loaded, or null before first use.</summary>
     public static string? NativeLibraryPath => Volatile.Read(ref s_loadedPath);
+
+    /// <summary>
+    /// Overrides the directory where the embedded native library is extracted (default <c>%LOCALAPPDATA%\SharpCam</c> on Windows,
+    /// <c>$XDG_CACHE_HOME/sharpcam</c> or <c>~/.cache/sharpcam</c> on Linux). Must be called before first use.
+    /// </summary>
+    /// <exception cref="InvalidOperationException">The native library is already loaded.</exception>
+    public static void SetCacheDirectory(string directory)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(directory);
+        lock (Gate)
+        {
+            if (s_loadedPath is not null)
+                throw new InvalidOperationException("The native SharpCam library is already loaded.");
+            s_cacheDirOverride = Path.GetFullPath(directory);
+        }
+    }
 
     /// <summary>
     /// Uses this native library instead of the embedded one (for example a debug build). Must be called before the
@@ -79,10 +96,10 @@ public static class SharpCamRuntime
     private static unsafe void CheckStructLayout()
     {
         bool is64 = sizeof(nint) == 8;
-        if (sizeof(NativeDeviceDesc) != (is64 ? 32 : 16) || sizeof(NativeInfo) != 84 || sizeof(NativeConfig) != (is64 ? 72 : 48) || sizeof(NativeFrame) != (is64 ? 56 : 40))
+        if (sizeof(NativeDeviceDesc) != (is64 ? 32 : 16) || sizeof(NativeInfo) != 84 || sizeof(NativeConfig) != (is64 ? 72 : 48) || sizeof(NativeFrame) != (is64 ? 56 : 40) || sizeof(NativeInstallOptions) != (is64 ? 24 : 12))
         {
             throw new SharpCamException(SharpCamResult.AbiMismatch,
-                $"The managed structs do not match the native layout (device {sizeof(NativeDeviceDesc)}, info {sizeof(NativeInfo)}, config {sizeof(NativeConfig)}, frame {sizeof(NativeFrame)}).");
+                $"The managed structs do not match the native layout (device {sizeof(NativeDeviceDesc)}, info {sizeof(NativeInfo)}, config {sizeof(NativeConfig)}, frame {sizeof(NativeFrame)}, install {sizeof(NativeInstallOptions)}).");
         }
     }
 
@@ -131,6 +148,7 @@ public static class SharpCamRuntime
 
     private static string CacheRoot()
     {
+        if (s_cacheDirOverride is not null) return s_cacheDirOverride;
         if (OperatingSystem.IsWindows())
         {
             string local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);

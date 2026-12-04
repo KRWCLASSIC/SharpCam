@@ -7,7 +7,7 @@ namespace SharpCam;
 
 /// <summary>
 /// One virtual camera. Create it, <see cref="Start"/> it, push frames, dispose it.
-/// <see cref="Probe"/>, <see cref="Install"/> and <see cref="Uninstall"/> are static: they work without an instance.
+/// <see cref="Probe"/>, <see cref="Install(SharpCamDevice, SharpCamBackend, string?)"/> and <see cref="Uninstall"/> are static: they work without an instance.
 /// Frames pushed from one thread while other members are used from other threads is supported.
 /// </summary>
 /// <example>
@@ -69,27 +69,46 @@ public sealed unsafe class VirtualCamera : IDisposable
     /// <param name="backend">Backend, normally <see cref="SharpCamBackend.Auto"/>.</param>
     /// <param name="installDirectory">Where the native library is copied to; null = <c>%CommonProgramFiles%\SharpCam</c>.</param>
     public static void Install(SharpCamDevice device, SharpCamBackend backend = SharpCamBackend.Auto, string? installDirectory = null)
+        => Install(device, new SharpCamInstallOptions(InstallDirectory: installDirectory), backend);
+
+    /// <summary>
+    /// Windows: registers the device with custom install and/or shared memory transport directories (needs an elevated process).
+    /// Linux/PipeWire: nothing to do.
+    /// </summary>
+    public static void Install(SharpCamDevice device, SharpCamInstallOptions options, SharpCamBackend backend = SharpCamBackend.Auto)
     {
-        if (!TryInstall(device, out SharpCamResult result, backend, installDirectory, out string message)) throw new SharpCamException(result, message);
+        if (!TryInstall(device, options, out SharpCamResult result, backend, out string message)) throw new SharpCamException(result, message);
     }
 
-    /// <summary>Like <see cref="Install"/> but reports instead of throwing.</summary>
+    /// <summary>Like <see cref="Install(SharpCamDevice,SharpCamBackend,string?)"/> but reports instead of throwing.</summary>
     public static bool TryInstall(SharpCamDevice device, out SharpCamResult result, SharpCamBackend backend = SharpCamBackend.Auto, string? installDirectory = null)
-        => TryInstall(device, out result, backend, installDirectory, out _);
+        => TryInstall(device, new SharpCamInstallOptions(InstallDirectory: installDirectory), out result, backend, out _);
 
-    private static bool TryInstall(SharpCamDevice device, out SharpCamResult result, SharpCamBackend backend, string? installDirectory, out string message)
+    /// <summary>Like <see cref="Install(SharpCamDevice,SharpCamInstallOptions,SharpCamBackend)"/> but reports instead of throwing.</summary>
+    public static bool TryInstall(SharpCamDevice device, SharpCamInstallOptions options, out SharpCamResult result, SharpCamBackend backend = SharpCamBackend.Auto)
+        => TryInstall(device, options, out result, backend, out _);
+
+    private static bool TryInstall(SharpCamDevice device, SharpCamInstallOptions options, out SharpCamResult result, SharpCamBackend backend, out string message)
     {
         SharpCamRuntime.EnsureLoaded();
         using DeviceStrings strings = new(device);
         NativeDeviceDesc desc = strings.Desc;
-        nint dir = installDirectory is null ? 0 : Marshal.StringToCoTaskMemUTF8(installDirectory);
+        nint installDir = string.IsNullOrEmpty(options.InstallDirectory) ? 0 : Marshal.StringToCoTaskMemUTF8(options.InstallDirectory);
+        nint transportDir = string.IsNullOrEmpty(options.TransportDirectory) ? 0 : Marshal.StringToCoTaskMemUTF8(options.TransportDirectory);
         try
         {
-            result = (SharpCamResult)NativeMethods.Install(&desc, (int)backend, (byte*)dir);
+            NativeInstallOptions nativeOpts = new()
+            {
+                StructSize = (uint)sizeof(NativeInstallOptions),
+                InstallDir = (byte*)installDir,
+                TransportDir = (byte*)transportDir,
+            };
+            result = (SharpCamResult)NativeMethods.InstallEx(&desc, (int)backend, &nativeOpts);
         }
         finally
         {
-            if (dir != 0) Marshal.FreeCoTaskMem(dir);
+            if (installDir != 0) Marshal.FreeCoTaskMem(installDir);
+            if (transportDir != 0) Marshal.FreeCoTaskMem(transportDir);
         }
         message = result == SharpCamResult.Ok ? string.Empty : ReadLastError(0);
         return result == SharpCamResult.Ok;

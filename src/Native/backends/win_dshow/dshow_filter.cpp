@@ -373,7 +373,7 @@ private:
 
 class DShowFilter final : public win::ComObject<IBaseFilter, IAMFilterMiscFlags> {
 public:
-    DShowFilter(const GUID& clsid, const std::string& uuid) : clsid_(clsid), feeder_(user_dir(), win::widen(uuid)) {
+    DShowFilter(const GUID& clsid, const std::string& uuid) : clsid_(clsid), feeder_(user_dir(win::widen(uuid)), win::widen(uuid)) {
         Rate rate;
         uint32_t w = 1280, h = 720;
         uint32_t num = 30, den = 1;
@@ -497,9 +497,9 @@ protected:
     }
 
 private:
-    static std::wstring user_dir() {
+    static std::wstring user_dir(const std::wstring& wuuid) {
         std::wstring sid;
-        std::wstring base = shm::base_dir();
+        std::wstring base = shm::device_base_dir(wuuid);
         if (base.empty() || !shm::current_user_sid(sid) || !shm::valid_sid_text(sid)) return L"";
         return base + L"\\" + sid;
     }

@@ -45,7 +45,8 @@ sharpcam_result platform_resolve_backend(sharpcam_backend requested, sharpcam_ba
 // Fills info (caps, versions, installed, update_required) and returns OK / NOT_INSTALLED / UPDATE_REQUIRED / ...
 sharpcam_result platform_probe(const Device& dev, sharpcam_backend backend, sharpcam_info& info);
 
-sharpcam_result platform_install(const Device& dev, sharpcam_backend backend, const std::string& install_dir);
+sharpcam_result platform_install(const Device& dev, sharpcam_backend backend, const std::string& install_dir,
+                                 const std::string& transport_dir);
 sharpcam_result platform_uninstall(const Device& dev, sharpcam_backend backend);
 sharpcam_result platform_create(const Config& cfg, sharpcam_backend backend, std::unique_ptr<Backend>& out);
 

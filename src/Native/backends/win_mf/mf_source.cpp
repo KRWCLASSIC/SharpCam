@@ -387,7 +387,7 @@ public:
             debug_print(L"SharpCam: rejected a malformed device id / user SID\n");
             return E_INVALIDARG;
         }
-        std::wstring base = shm::base_dir();
+        std::wstring base = shm::device_base_dir(uuid);
         if (base.empty()) return E_FAIL;
 
         HRESULT hr = MFCreateEventQueue(&queue_);

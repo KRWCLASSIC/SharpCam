@@ -88,6 +88,12 @@ struct FrameInfo {
 // "%ProgramData%\SharpCam" ("" when the variable is missing).
 std::wstring base_dir();
 
+// Validates a custom absolute transport base directory (drive-rooted "X:\...", no "..", no control chars).
+bool valid_base_dir(const std::wstring& path);
+
+// Returns the device's configured TransportDir from HKLM if present and valid, else base_dir().
+std::wstring device_base_dir(const std::wstring& canonical_uuid);
+
 // Text SID of the calling process' user ("S-1-5-21-...").
 bool current_user_sid(std::wstring& out);
 
@@ -96,12 +102,12 @@ bool current_user_sid(std::wstring& out);
 bool valid_sid_text(const std::wstring& sid);
 bool valid_uuid_text(const std::wstring& uuid);
 
-// Creates "%ProgramData%\SharpCam" with its ACL (needs elevation). Used by sharpcam_install.
-sharpcam_result create_base_dir();
+// Creates the transport base directory (default "%ProgramData%\SharpCam") with its ACL (needs elevation).
+sharpcam_result create_base_dir(const std::wstring& override_dir = L"");
 
-// "%ProgramData%\SharpCam\<current user sid>": created with the ACL described above when missing, verified (owner,
+// "<base>\<current user sid>": created with the ACL described above when missing, verified (owner,
 // reparse point) when it exists. The base folder must exist (install).
-sharpcam_result ensure_user_dir(std::wstring& out_dir);
+sharpcam_result ensure_user_dir(std::wstring& out_dir, const std::wstring& override_base_dir = L"");
 
 // Full path of "<dir>\<uuid>.shm" / ".readers"; the uuid must already be validated.
 std::wstring shm_path(const std::wstring& dir, const std::wstring& uuid);

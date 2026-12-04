@@ -16,6 +16,7 @@ static_assert(offsetof(sharpcam_device_desc, struct_size) == 0, "struct_size mus
 static_assert(offsetof(sharpcam_info, struct_size) == 0, "struct_size must be the first field");
 static_assert(offsetof(sharpcam_config, struct_size) == 0, "struct_size must be the first field");
 static_assert(offsetof(sharpcam_frame, struct_size) == 0, "struct_size must be the first field");
+static_assert(offsetof(sharpcam_install_options, struct_size) == 0, "struct_size must be the first field");
 static_assert(offsetof(sharpcam_device_desc, id) == align_to(4, kPtr), "layout of sharpcam_device_desc changed");
 static_assert(sizeof(sharpcam_device_desc) == align_to(4, kPtr) + 3 * kPtr, "size of sharpcam_device_desc changed");
 static_assert(offsetof(sharpcam_info, library_version) == 20, "layout of sharpcam_info changed");
@@ -27,6 +28,7 @@ static_assert(sizeof(sharpcam_device_desc) == (kPtr == 8 ? 32 : 16), "size of sh
 static_assert(sizeof(sharpcam_info) == 84, "size of sharpcam_info");
 static_assert(sizeof(sharpcam_config) == (kPtr == 8 ? 72 : 48), "size of sharpcam_config");
 static_assert(sizeof(sharpcam_frame) == (kPtr == 8 ? 56 : 40), "size of sharpcam_frame");
+static_assert(sizeof(sharpcam_install_options) == (kPtr == 8 ? 24 : 12), "size of sharpcam_install_options");
 
 namespace {
 sharpcam_device_desc device(const char* id, const char* name) {
@@ -137,6 +139,14 @@ TEST(handle_functions_reject_a_null_handle) {
     CHECK_EQ(sharpcam_push_frame(nullptr, &f), SHARPCAM_ERR_INVALID_ARG);
     CHECK_EQ(sharpcam_client_count(nullptr), 0u);
     sharpcam_destroy(nullptr);  // must not crash
+}
+
+TEST(install_ex_validates_struct_size) {
+    sharpcam_device_desc d = device(kId, "Test");
+    sharpcam_install_options small{};
+    small.struct_size = 4;
+    CHECK_EQ(sharpcam_install_ex(&d, SHARPCAM_BACKEND_AUTO, &small), SHARPCAM_ERR_ABI_MISMATCH);
+    CHECK_EQ(sharpcam_install_ex(nullptr, SHARPCAM_BACKEND_AUTO, nullptr), SHARPCAM_ERR_INVALID_ARG);
 }
 
 TEST(last_error_truncates_into_the_callers_buffer) {

@@ -27,7 +27,7 @@ sharpcam_result platform_probe(const Device&, sharpcam_backend, sharpcam_info& i
     return r;
 }
 
-sharpcam_result platform_install(const Device&, sharpcam_backend, const std::string&) { return SHARPCAM_OK; }
+sharpcam_result platform_install(const Device&, sharpcam_backend, const std::string&, const std::string&) { return SHARPCAM_OK; }
 
 sharpcam_result platform_uninstall(const Device&, sharpcam_backend) { return SHARPCAM_OK; }
 

@@ -123,6 +123,7 @@ sharpcam_result copy_library(const std::string& install_dir_utf8, std::wstring& 
         dir = win::widen(install_dir_utf8);
         if (dir.empty()) return fail(SHARPCAM_ERR_INVALID_ARG, "install_dir is not valid UTF-8");
         while (dir.size() > 3 && (dir.back() == L'\\' || dir.back() == L'/')) dir.pop_back();
+        if (!shm::valid_base_dir(dir)) return fail(SHARPCAM_ERR_INVALID_ARG, "install_dir must be an absolute path without '..'");
     } else {
         wchar_t buf[MAX_PATH];
         DWORD n = GetEnvironmentVariableW(L"CommonProgramFiles", buf, MAX_PATH);
@@ -294,7 +295,8 @@ sharpcam_result platform_probe(const Device& dev, sharpcam_backend backend, shar
     return SHARPCAM_OK;
 }
 
-sharpcam_result platform_install(const Device& dev, sharpcam_backend backend, const std::string& install_dir) {
+sharpcam_result platform_install(const Device& dev, sharpcam_backend backend, const std::string& install_dir,
+                                 const std::string& transport_dir) {
     if (!win::is_elevated()) return fail(SHARPCAM_ERR_ACCESS_DENIED, "sharpcam_install needs an elevated (administrator) process");
     if (backend == SHARPCAM_BACKEND_WIN_MF) {
         if (win::os_build() < kWin11Build) return fail(SHARPCAM_ERR_UNSUPPORTED_OS, "the Media Foundation virtual camera needs Windows 11 (build 22000+)");
@@ -302,7 +304,15 @@ sharpcam_result platform_install(const Device& dev, sharpcam_backend backend, co
         if (!mf_virtual_camera_available(why)) return fail(SHARPCAM_ERR_NO_BACKEND, "%s", why.c_str());
     }
 
-    if (auto r = shm::create_base_dir(); r != SHARPCAM_OK) return r;
+    std::wstring wtransport;
+    if (!transport_dir.empty()) {
+        wtransport = win::widen(transport_dir);
+        if (wtransport.empty()) return fail(SHARPCAM_ERR_INVALID_ARG, "transport_dir is not valid UTF-8");
+        while (wtransport.size() > 3 && (wtransport.back() == L'\\' || wtransport.back() == L'/')) wtransport.pop_back();
+        if (!shm::valid_base_dir(wtransport)) return fail(SHARPCAM_ERR_INVALID_ARG, "transport_dir must be an absolute path without '..'");
+    }
+
+    if (auto r = shm::create_base_dir(wtransport); r != SHARPCAM_OK) return r;
     std::wstring dll;
     if (auto r = copy_library(install_dir, dll); r != SHARPCAM_OK) return r;
 
@@ -326,6 +336,15 @@ sharpcam_result platform_install(const Device& dev, sharpcam_backend backend, co
     const std::wstring record = std::wstring(win::kRegRoot) + L"\\Devices\\" + win::widen(dev.id);
     reg_set_dword(record, L"Backend", static_cast<DWORD>(backend));
     reg_set_sz(record, L"Name", wname);
+    if (!wtransport.empty()) {
+        reg_set_sz(record, L"TransportDir", wtransport);
+    } else {
+        HKEY key = nullptr;
+        if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, record.c_str(), 0, KEY_SET_VALUE, &key) == ERROR_SUCCESS) {
+            RegDeleteValueW(key, L"TransportDir");
+            RegCloseKey(key);
+        }
+    }
     return SHARPCAM_OK;
 }
 

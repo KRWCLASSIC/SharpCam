@@ -12,7 +12,7 @@ sharpcam_result WinBackendBase::init_transport(const Config& cfg) {
     if (!shm::current_user_sid(sid_)) return fail(SHARPCAM_ERR_FAILED, "cannot determine the current user's SID");
 
     std::wstring dir;
-    if (auto r = shm::ensure_user_dir(dir); r != SHARPCAM_OK) return r;
+    if (auto r = shm::ensure_user_dir(dir, shm::device_base_dir(wuuid_)); r != SHARPCAM_OK) return r;
 
     shm::Params params;
     params.max_width = cfg.max_width;

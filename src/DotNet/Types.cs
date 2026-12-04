@@ -52,10 +52,10 @@ public enum SharpCamResult
     /// <summary>PipeWire / Media Foundation is missing or not running.</summary>
     NoBackend = 4,
 
-    /// <summary>Windows: <see cref="VirtualCamera.Install"/> has not been run for this device.</summary>
+    /// <summary>Windows: <see cref="VirtualCamera.Install(SharpCamDevice, SharpCamBackend, string?)"/> has not been run for this device.</summary>
     NotInstalled = 5,
 
-    /// <summary>Windows: the installed native library differs from the one in use; run <see cref="VirtualCamera.Install"/> again.</summary>
+    /// <summary>Windows: the installed native library differs from the one in use; run <see cref="VirtualCamera.Install(SharpCamDevice, SharpCamBackend, string?)"/> again.</summary>
     UpdateRequired = 6,
 
     /// <summary>The operation needs an elevated process.</summary>
@@ -108,6 +108,13 @@ public readonly record struct SharpCamOptions(
     int FpsDenominator = 1,
     int MaxWidth = 3840,
     int MaxHeight = 2160);
+
+/// <summary>Custom installation paths for <see cref="VirtualCamera.Install(SharpCamDevice, SharpCamInstallOptions, SharpCamBackend)"/>.</summary>
+/// <param name="InstallDirectory">Where the native library is copied to on Windows; null/empty = <c>%CommonProgramFiles%\SharpCam</c>.</param>
+/// <param name="TransportDirectory">Base folder for Windows shared memory files; null/empty = <c>%ProgramData%\SharpCam</c>.</param>
+public readonly record struct SharpCamInstallOptions(
+    string? InstallDirectory = null,
+    string? TransportDirectory = null);
 
 /// <summary>Result of <see cref="VirtualCamera.Probe"/>.</summary>
 /// <param name="Result">Ok when the camera can be created now; NotInstalled / UpdateRequired / NoBackend / ... otherwise.</param>

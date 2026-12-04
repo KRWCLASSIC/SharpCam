@@ -25,7 +25,7 @@ extern "C" {
 #endif
 
 #define SHARPCAM_ABI_VERSION 1u
-#define SHARPCAM_VERSION_STRING "1.0.0"
+#define SHARPCAM_VERSION_STRING "1.1.0"
 
 #if defined(_WIN32)
 #  if defined(SHARPCAM_BUILD)
@@ -127,6 +127,12 @@ typedef struct sharpcam_frame {
     int64_t timestamp_ns;       /* optional capture time, 0 = now */
 } sharpcam_frame;
 
+typedef struct sharpcam_install_options {
+    uint32_t struct_size;
+    const char* install_dir;    /* optional DLL install folder; NULL/empty = "%CommonProgramFiles%\SharpCam" */
+    const char* transport_dir;  /* optional shared memory base folder; NULL/empty = "%ProgramData%\SharpCam" */
+} sharpcam_install_options;
+
 /* Version of the ABI this library implements. Compare with SHARPCAM_ABI_VERSION at load time. */
 SHARPCAM_API uint32_t SHARPCAM_CALL sharpcam_abi_version(void);
 
@@ -148,6 +154,13 @@ SHARPCAM_API sharpcam_result SHARPCAM_CALL sharpcam_probe(const sharpcam_device_
  */
 SHARPCAM_API sharpcam_result SHARPCAM_CALL sharpcam_install(const sharpcam_device_desc* dev, sharpcam_backend backend,
                                                             const char* install_dir_or_null);
+
+/*
+ * Like sharpcam_install, with optional custom DLL install_dir and shared memory transport_dir (Windows).
+ * opts may be NULL for defaults. Linux: returns OK.
+ */
+SHARPCAM_API sharpcam_result SHARPCAM_CALL sharpcam_install_ex(const sharpcam_device_desc* dev, sharpcam_backend backend,
+                                                               const sharpcam_install_options* opts);
 
 /* Windows: needs an elevated process. Removes the registration of one device (and the shared files with the last one). */
 SHARPCAM_API sharpcam_result SHARPCAM_CALL sharpcam_uninstall(const sharpcam_device_desc* dev, sharpcam_backend backend);

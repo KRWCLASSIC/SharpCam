@@ -125,7 +125,29 @@ SHARPCAM_API sharpcam_result SHARPCAM_CALL sharpcam_install(const sharpcam_devic
         if (auto r = read_device(dev, device); r != SHARPCAM_OK) return r;
         sharpcam_backend resolved;
         if (auto r = sc::platform_resolve_backend(backend, resolved); r != SHARPCAM_OK) return r;
-        return sc::platform_install(device, resolved, install_dir ? install_dir : "");
+        return sc::platform_install(device, resolved, install_dir ? install_dir : "", "");
+    });
+}
+
+SHARPCAM_API sharpcam_result SHARPCAM_CALL sharpcam_install_ex(const sharpcam_device_desc* dev, sharpcam_backend backend,
+                                                               const sharpcam_install_options* opts) {
+    return guarded([&]() -> sharpcam_result {
+        sc::clear_error();
+        sc::Device device;
+        if (auto r = read_device(dev, device); r != SHARPCAM_OK) return r;
+        std::string install_dir;
+        std::string transport_dir;
+        if (opts) {
+            if (opts->struct_size < SHARPCAM_STRUCT_SIZE(sharpcam_install_options)) {
+                return fail(SHARPCAM_ERR_ABI_MISMATCH, "sharpcam_install_options.struct_size %u is smaller than %u", opts->struct_size,
+                            SHARPCAM_STRUCT_SIZE(sharpcam_install_options));
+            }
+            if (opts->install_dir) install_dir = opts->install_dir;
+            if (opts->transport_dir) transport_dir = opts->transport_dir;
+        }
+        sharpcam_backend resolved;
+        if (auto r = sc::platform_resolve_backend(backend, resolved); r != SHARPCAM_OK) return r;
+        return sc::platform_install(device, resolved, install_dir, transport_dir);
     });
 }
 

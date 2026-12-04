@@ -85,6 +85,42 @@ std::wstring base_dir() {
     return std::wstring(buf) + L"\\SharpCam";
 }
 
+bool valid_base_dir(const std::wstring& path) {
+    if (path.size() < 4 || path.size() > 240) return false;
+    const wchar_t drive = path[0];
+    if (!((drive >= L'A' && drive <= L'Z') || (drive >= L'a' && drive <= L'z'))) return false;
+    if (path[1] != L':' || (path[2] != L'\\' && path[2] != L'/')) return false;
+    if (path.back() == L'\\' || path.back() == L'/') return false;
+    for (wchar_t c : path) {
+        if (c < 0x20 || c == L'*' || c == L'?' || c == L'"' || c == L'<' || c == L'>' || c == L'|') return false;
+    }
+    // Reject any ".." segment.
+    size_t i = 3;
+    while (i < path.size()) {
+        size_t sep = path.find_first_of(L"\\/", i);
+        size_t end = sep == std::wstring::npos ? path.size() : sep;
+        if (end == i + 2 && path[i] == L'.' && path[i + 1] == L'.') return false;
+        if (sep == std::wstring::npos) break;
+        i = sep + 1;
+    }
+    return true;
+}
+
+std::wstring device_base_dir(const std::wstring& canonical_uuid) {
+    if (valid_uuid_text(canonical_uuid)) {
+        const std::wstring subkey = L"SOFTWARE\\SharpCam\\Devices\\" + canonical_uuid;
+        DWORD size = 0;
+        if (RegGetValueW(HKEY_LOCAL_MACHINE, subkey.c_str(), L"TransportDir", RRF_RT_REG_SZ, nullptr, nullptr, &size) == ERROR_SUCCESS && size >= 2) {
+            std::wstring buf(size / sizeof(wchar_t), L'\0');
+            if (RegGetValueW(HKEY_LOCAL_MACHINE, subkey.c_str(), L"TransportDir", RRF_RT_REG_SZ, nullptr, buf.data(), &size) == ERROR_SUCCESS) {
+                while (!buf.empty() && buf.back() == L'\0') buf.pop_back();
+                if (valid_base_dir(buf)) return buf;
+            }
+        }
+    }
+    return base_dir();
+}
+
 bool current_user_sid(std::wstring& out) {
     HANDLE token = nullptr;
     if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &token)) return false;
@@ -124,16 +160,19 @@ bool valid_uuid_text(const std::wstring& uuid) {
 std::wstring shm_path(const std::wstring& dir, const std::wstring& uuid) { return dir + L"\\" + uuid + L".shm"; }
 std::wstring readers_path(const std::wstring& dir, const std::wstring& uuid) { return dir + L"\\" + uuid + L".readers"; }
 
-sharpcam_result create_base_dir() {
-    std::wstring base = base_dir();
+sharpcam_result create_base_dir(const std::wstring& override_dir) {
+    std::wstring base = override_dir.empty() ? base_dir() : override_dir;
     if (base.empty()) return fail(SHARPCAM_ERR_FAILED, "the ProgramData environment variable is not set");
+    if (!override_dir.empty() && !valid_base_dir(base)) {
+        return fail(SHARPCAM_ERR_INVALID_ARG, "transport_dir must be an absolute path without '..'");
+    }
     // SYSTEM + Administrators full; Users, LocalService and ALL APPLICATION PACKAGES may traverse; Users may add
     // sub folders (their own <sid> folder). Nothing inherits: the per user folders get their own DACL.
     return win::create_dir_with_sddl(base, win::acl::kBaseDir);
 }
 
-sharpcam_result ensure_user_dir(std::wstring& out_dir) {
-    std::wstring base = base_dir();
+sharpcam_result ensure_user_dir(std::wstring& out_dir, const std::wstring& override_base_dir) {
+    std::wstring base = override_base_dir.empty() ? base_dir() : override_base_dir;
     if (base.empty()) return fail(SHARPCAM_ERR_FAILED, "the ProgramData environment variable is not set");
     if (GetFileAttributesW(base.c_str()) == INVALID_FILE_ATTRIBUTES) {
         return fail(SHARPCAM_ERR_NOT_INSTALLED, "SharpCam is not installed on this machine (run sharpcam_install elevated once)");

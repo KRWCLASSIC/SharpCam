@@ -71,9 +71,10 @@ public:
 
         const std::wstring wname = win::widen(name_);
         IMFVirtualCamera* cam = nullptr;
-        // Session lifetime + CurrentUser: no elevation needed and the camera disappears with this process.
+        // Session lifetime + CurrentUser + default categories (nullptr, 0): Windows registers the camera under both
+        // KSCATEGORY_VIDEO_CAMERA (Media Foundation) and KSCATEGORY_CAPTURE/VIDEO (DirectShow: Discord, Chrome, OBS).
         hr = create(MFVirtualCameraType_SoftwareCameraSource, MFVirtualCameraLifetime_Session, MFVirtualCameraAccess_CurrentUser, wname.c_str(),
-                    win::kClsidMfSourceText, &win::kCategoryVideoCamera, 1, &cam);
+                    win::kClsidMfSourceText, nullptr, 0, &cam);
         if (FAILED(hr)) return map_hr(hr, "MFCreateVirtualCamera");
 
         // The media source runs inside FrameServer: this is how it learns which shared memory file to read.

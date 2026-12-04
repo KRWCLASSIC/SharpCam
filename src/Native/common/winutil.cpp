@@ -130,7 +130,20 @@ sharpcam_result map_error(uint32_t err) {
     return SHARPCAM_ERR_FAILED;
 }
 
+namespace {
+void ensure_parent_dirs(const std::wstring& path) {
+    // Walk past drive prefix (e.g. "C:\") and create intermediate folders if missing.
+    size_t pos = path.size() >= 3 && path[1] == L':' ? 3 : 0;
+    while ((pos = path.find_first_of(L"\\/", pos)) != std::wstring::npos) {
+        std::wstring sub = path.substr(0, pos);
+        if (!sub.empty()) CreateDirectoryW(sub.c_str(), nullptr);
+        ++pos;
+    }
+}
+}  // namespace
+
 sharpcam_result create_dir_with_sddl(const std::wstring& path, const wchar_t* sddl) {
+    ensure_parent_dirs(path);
     PSECURITY_DESCRIPTOR sd = nullptr;
     if (!ConvertStringSecurityDescriptorToSecurityDescriptorW(sddl, SDDL_REVISION_1, &sd, nullptr)) {
         return fail(SHARPCAM_ERR_FAILED, "cannot build the folder ACL (error %lu)", GetLastError());

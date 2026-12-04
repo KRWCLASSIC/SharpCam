@@ -55,6 +55,14 @@ internal unsafe struct NativeFrame
     public long TimestampNs;
 }
 
+[StructLayout(LayoutKind.Sequential)]
+internal unsafe struct NativeInstallOptions
+{
+    public uint StructSize;
+    public byte* InstallDir;
+    public byte* TransportDir;
+}
+
 internal static unsafe partial class NativeMethods
 {
     // The name is resolved by SharpCamRuntime (embedded library, or the path the caller chose).
@@ -71,6 +79,10 @@ internal static unsafe partial class NativeMethods
     [LibraryImport(Lib, EntryPoint = "sharpcam_install")]
     [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
     internal static partial int Install(NativeDeviceDesc* dev, int backend, byte* installDir);
+
+    [LibraryImport(Lib, EntryPoint = "sharpcam_install_ex")]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+    internal static partial int InstallEx(NativeDeviceDesc* dev, int backend, NativeInstallOptions* options);
 
     [LibraryImport(Lib, EntryPoint = "sharpcam_uninstall")]
     [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
