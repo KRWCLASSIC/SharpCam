@@ -302,8 +302,7 @@ sharpcam_result Producer::create(const std::wstring& dir, const std::string& uui
     h->def_height = p.def_height;
     h->fps_num = p.fps_num ? p.fps_num : 30;
     h->fps_den = p.fps_den ? p.fps_den : 1;
-    std::atomic_thread_fence(std::memory_order_release);
-    h->magic = kMagic;  // published last
+    h->magic.store(kMagic, std::memory_order_release);  // published last
     header_ = h;
     next_frame_id_ = 1;
     owned_ = true;
@@ -339,36 +338,56 @@ bool Producer::begin(uint32_t width, uint32_t height, Slot& slot) {
     const uint64_t need = static_cast<uint64_t>(width) * height * 3 / 2;
     if (need > header_->slot_capacity) return false;
 
+    const size_t padded = static_cast<size_t>(align_up(need, sizeof(uint32_t)));
+    if (staging_.size() < padded) staging_.resize(padded, 0);
+
+    slot.y = staging_.data();
+    slot.uv = staging_.data() + static_cast<size_t>(width) * height;
+    slot.y_stride = width;
+    slot.uv_stride = width;
+    slot.width = width;
+    slot.height = height;
+    slot.data_size = static_cast<uint32_t>(need);
+    return true;
+}
+
+void Producer::commit(const Slot& slot, uint64_t timestamp_ns) {
+    if (!header_ || slot.data_size == 0 || slot.data_size > header_->slot_capacity) return;
+
     const uint32_t latest = header_->latest.load(std::memory_order_relaxed);
-    const uint32_t idx = latest ? (latest % kSlots) : 0;  // the slot readers are not looking at
+    const uint32_t idx = latest % kSlots;  // round-robin across kSlots (readers stay on latest - 1)
     SlotHeader& sh = header_->slot[idx];
     const uint64_t seq = sh.seq.load(std::memory_order_relaxed);
     sh.seq.store(seq + 1, std::memory_order_relaxed);  // odd: write in progress
     std::atomic_thread_fence(std::memory_order_release);
 
-    sh.width = width;
-    sh.height = height;
-    sh.format = kFormatNv12;
-    sh.stride_y = width;
-    sh.stride_uv = width;
-    sh.data_size = static_cast<uint32_t>(need);
+    sh.width.store(slot.width, std::memory_order_relaxed);
+    sh.height.store(slot.height, std::memory_order_relaxed);
+    sh.format.store(kFormatNv12, std::memory_order_relaxed);
+    sh.stride_y.store(slot.y_stride, std::memory_order_relaxed);
+    sh.stride_uv.store(slot.uv_stride, std::memory_order_relaxed);
+    sh.data_size.store(slot.data_size, std::memory_order_relaxed);
+    sh.frame_id.store(next_frame_id_++, std::memory_order_relaxed);
+    sh.timestamp_ns.store(timestamp_ns, std::memory_order_relaxed);
 
-    uint8_t* payload = base_ + header_->slot_offset[idx];
-    slot.y = payload;
-    slot.uv = payload + static_cast<size_t>(width) * height;
-    slot.y_stride = width;
-    slot.uv_stride = width;
-    slot.index = idx;
-    slot.seq = seq + 2;
-    return true;
-}
+    // Atomic 32-bit word stores eliminate C++20 data races with concurrent read-only readers
+    // (pure MOV on x86/x64, never emits read-modify-write instructions on PAGE_READONLY views).
+    auto* dst_words = reinterpret_cast<std::atomic<uint32_t>*>(base_ + header_->slot_offset[idx]);
+    const size_t full_words = slot.data_size / sizeof(uint32_t);
+    const size_t rem = slot.data_size % sizeof(uint32_t);
+    for (size_t i = 0; i < full_words; ++i) {
+        uint32_t word;
+        std::memcpy(&word, staging_.data() + i * sizeof(uint32_t), sizeof(uint32_t));
+        dst_words[i].store(word, std::memory_order_relaxed);
+    }
+    if (rem != 0) {
+        uint32_t tail = 0;
+        std::memcpy(&tail, staging_.data() + full_words * sizeof(uint32_t), rem);
+        dst_words[full_words].store(tail, std::memory_order_relaxed);
+    }
 
-void Producer::commit(const Slot& slot, uint64_t timestamp_ns) {
-    SlotHeader& sh = header_->slot[slot.index];
-    sh.frame_id = next_frame_id_++;
-    sh.timestamp_ns = timestamp_ns;
-    sh.seq.store(slot.seq, std::memory_order_release);  // even again: the slot is stable
-    header_->latest.store(slot.index + 1, std::memory_order_release);
+    sh.seq.store(seq + 2, std::memory_order_release);  // even again: the slot is stable
+    header_->latest.store(idx + 1, std::memory_order_release);
     header_->frames_written.fetch_add(1, std::memory_order_relaxed);
 }
 
@@ -420,8 +439,8 @@ uint32_t Reader::open(const std::wstring& dir, const std::wstring& uuid) {
     map_size_ = static_cast<size_t>(size.QuadPart);
 
     const Header* h = header_;
-    bool ok = h->magic == kMagic && h->layout_version == kLayoutVersion && h->slot_count == kSlots && h->header_size >= sizeof(Header) &&
-              h->slot_capacity > 0 && h->slot_capacity <= kMaxSlotCapacity;
+    bool ok = h->magic.load(std::memory_order_acquire) == kMagic && h->layout_version == kLayoutVersion && h->slot_count == kSlots &&
+              h->header_size >= sizeof(Header) && h->slot_capacity > 0 && h->slot_capacity <= kMaxSlotCapacity;
     for (uint32_t i = 0; ok && i < kSlots; ++i) ok = h->slot_offset[i] + h->slot_capacity <= map_size_;
     if (!ok) {
         close();
@@ -466,17 +485,23 @@ Reader::Poll Reader::poll(uint8_t* dst, size_t cap, FrameInfo& info, uint64_t& l
         const SlotHeader& sh = header_->slot[latest - 1];
 
         const uint64_t s1 = sh.seq.load(std::memory_order_acquire);
-        if (s1 & 1) continue;  // being written, the other slot becomes current in a moment
+        if (s1 & 1) continue;  // being written, another slot is current
 
-        const uint64_t frame_id = sh.frame_id;
+        const uint64_t frame_id = sh.frame_id.load(std::memory_order_relaxed);
         if (frame_id == last_frame_id) return Poll::Unchanged;
 
-        const uint32_t w = sh.width, h = sh.height, sy = sh.stride_y, suv = sh.stride_uv;
+        const uint32_t w = sh.width.load(std::memory_order_relaxed);
+        const uint32_t h = sh.height.load(std::memory_order_relaxed);
+        const uint32_t sy = sh.stride_y.load(std::memory_order_relaxed);
+        const uint32_t suv = sh.stride_uv.load(std::memory_order_relaxed);
+        const uint32_t fmt = sh.format.load(std::memory_order_relaxed);
         const uint64_t off = header_->slot_offset[latest - 1];
         const uint64_t ysize = static_cast<uint64_t>(sy) * h;
         const uint64_t uvsize = static_cast<uint64_t>(suv) * (h / 2);
-        const bool sane = sh.format == kFormatNv12 && w >= 2 && h >= 2 && !(w & 1) && !(h & 1) && sy >= w && suv >= w &&
-                          ysize + uvsize <= header_->slot_capacity && off + ysize + uvsize <= map_size_ && ysize + uvsize <= cap;
+        const uint64_t total_bytes = ysize + uvsize;
+        const uint64_t word_bytes = align_up(total_bytes, sizeof(uint32_t));
+        const bool sane = fmt == kFormatNv12 && w >= 2 && h >= 2 && !(w & 1) && !(h & 1) && sy >= w && suv >= w &&
+                          word_bytes <= header_->slot_capacity && off + word_bytes <= map_size_ && total_bytes <= cap;
         if (!sane) {
             // Either a torn read (the retry below catches it) or a header that does not fit this mapping.
             std::atomic_thread_fence(std::memory_order_acquire);
@@ -484,8 +509,19 @@ Reader::Poll Reader::poll(uint8_t* dst, size_t cap, FrameInfo& info, uint64_t& l
             return Poll::Unchanged;
         }
 
-        const uint64_t ts = sh.timestamp_ns;
-        std::memcpy(dst, base + off, static_cast<size_t>(ysize + uvsize));
+        const uint64_t ts = sh.timestamp_ns.load(std::memory_order_relaxed);
+        const auto* src_words = reinterpret_cast<const std::atomic<uint32_t>*>(base + off);
+        const size_t full_words = static_cast<size_t>(total_bytes) / sizeof(uint32_t);
+        const size_t rem = static_cast<size_t>(total_bytes) % sizeof(uint32_t);
+        for (size_t i = 0; i < full_words; ++i) {
+            const uint32_t word = src_words[i].load(std::memory_order_relaxed);
+            std::memcpy(dst + i * sizeof(uint32_t), &word, sizeof(uint32_t));
+        }
+        if (rem != 0) {
+            const uint32_t tail = src_words[full_words].load(std::memory_order_relaxed);
+            std::memcpy(dst + full_words * sizeof(uint32_t), &tail, rem);
+        }
+
         std::atomic_thread_fence(std::memory_order_acquire);
         if (sh.seq.load(std::memory_order_relaxed) != s1) continue;  // overwritten while copying
 

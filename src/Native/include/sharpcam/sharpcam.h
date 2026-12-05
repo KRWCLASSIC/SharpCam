@@ -25,7 +25,7 @@ extern "C" {
 #endif
 
 #define SHARPCAM_ABI_VERSION 1u
-#define SHARPCAM_VERSION_STRING "1.1.0"
+#define SHARPCAM_VERSION_STRING "1.2.0"
 
 #if defined(_WIN32)
 #  if defined(SHARPCAM_BUILD)

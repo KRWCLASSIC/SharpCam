@@ -15,6 +15,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <string>
+#include <vector>
 
 #include "sharpcam/sharpcam.h"
 
@@ -25,26 +26,26 @@
 namespace sc::shm {
 
 inline constexpr uint32_t kMagic = 0x4D414353u;  // "SCAM"
-inline constexpr uint32_t kLayoutVersion = 1;
-inline constexpr uint32_t kSlots = 2;
+inline constexpr uint32_t kLayoutVersion = 2;
+inline constexpr uint32_t kSlots = 3;
 inline constexpr uint32_t kReaderSlots = 32;
 inline constexpr uint32_t kFormatNv12 = 1;
 inline constexpr uint64_t kProducerLockOffset = 4096;  // byte in .readers locked by the producer
 
 struct alignas(64) SlotHeader {
     std::atomic<uint64_t> seq;  // odd while the producer writes, even when stable
-    uint64_t frame_id;
-    uint64_t timestamp_ns;
-    uint32_t width;
-    uint32_t height;
-    uint32_t format;
-    uint32_t stride_y;
-    uint32_t stride_uv;
-    uint32_t data_size;
+    std::atomic<uint64_t> frame_id;
+    std::atomic<uint64_t> timestamp_ns;
+    std::atomic<uint32_t> width;
+    std::atomic<uint32_t> height;
+    std::atomic<uint32_t> format;
+    std::atomic<uint32_t> stride_y;
+    std::atomic<uint32_t> stride_uv;
+    std::atomic<uint32_t> data_size;
 };
 
 struct alignas(64) Header {
-    uint32_t magic;
+    std::atomic<uint32_t> magic;
     uint32_t layout_version;
     uint32_t header_size;  // bytes before the first slot payload (page aligned)
     uint32_t slot_count;
@@ -64,6 +65,8 @@ struct alignas(64) Header {
 
 static_assert(std::atomic<uint64_t>::is_always_lock_free, "seqlock needs lock free 64 bit atomics");
 static_assert(std::atomic<uint32_t>::is_always_lock_free, "shared header needs lock free 32 bit atomics");
+static_assert(sizeof(std::atomic<uint32_t>) == sizeof(uint32_t) && alignof(std::atomic<uint32_t>) == alignof(uint32_t),
+              "atomic payload copy requires standard 32 bit atomic layout");
 
 struct Params {
     uint32_t max_width = 3840;
@@ -122,8 +125,9 @@ public:
         uint8_t* uv = nullptr;
         uint32_t y_stride = 0;
         uint32_t uv_stride = 0;
-        uint32_t index = 0;
-        uint64_t seq = 0;
+        uint32_t width = 0;
+        uint32_t height = 0;
+        uint32_t data_size = 0;
     };
 
     Producer() = default;
@@ -156,6 +160,7 @@ private:
     bool owned_ = false;
     std::wstring shm_file_;
     std::wstring readers_file_;
+    std::vector<uint8_t> staging_;
 };
 
 // ---- reader -----------------------------------------------------------------------------------------------------

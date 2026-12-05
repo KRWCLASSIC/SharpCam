@@ -7,7 +7,9 @@
 #include <atomic>
 #include <cstring>
 #include <cwchar>
+#include <memory>
 #include <mutex>
+#include <new>
 #include <string>
 #include <utility>
 #include <vector>
@@ -294,10 +296,28 @@ public:
     }
 
     // Called by the filter on Pause/Run (start delivering) and Stop (stop delivering).
-    void activate();
+    HRESULT activate();
     void deactivate();
 
 private:
+    struct StopSignal {
+        HANDLE event = nullptr;
+        explicit StopSignal(HANDLE h) : event(h) {}
+        ~StopSignal() {
+            if (event) CloseHandle(event);
+        }
+        StopSignal(const StopSignal&) = delete;
+        StopSignal& operator=(const StopSignal&) = delete;
+        void signal() const {
+            if (event) SetEvent(event);
+        }
+    };
+
+    struct ThreadLaunch {
+        DShowPin* pin = nullptr;
+        std::shared_ptr<StopSignal> stop;
+    };
+
     std::vector<Mode> ordered_modes() const {
         std::vector<Mode> out;
         out.push_back(preferred_);
@@ -309,8 +329,8 @@ private:
 
     HRESULT try_connect(IPin* receive, const Mode& mode, bool top_down);
     void disconnect_locked();
-    static DWORD WINAPI thread_main(LPVOID self);
-    void run();
+    static DWORD WINAPI thread_main(LPVOID arg);
+    void run(const std::shared_ptr<StopSignal>& stop_signal);
 
     DShowFilter* filter_;
     std::vector<Mode> modes_;
@@ -325,7 +345,7 @@ private:
     IMemInputPin* mem_input_ = nullptr;
     IMemAllocator* allocator_ = nullptr;
     HANDLE thread_ = nullptr;
-    HANDLE stop_event_ = nullptr;
+    std::shared_ptr<StopSignal> stop_signal_;
 
     friend class DShowFilter;
 };
@@ -419,12 +439,18 @@ public:
         return S_OK;
     }
     STDMETHODIMP Pause() override {
-        if (state_ == State_Stopped) pin_->activate();
+        if (state_ == State_Stopped) {
+            HRESULT hr = pin_->activate();
+            if (FAILED(hr)) return hr;
+        }
         state_ = State_Paused;
         return S_OK;
     }
     STDMETHODIMP Run(REFERENCE_TIME start) override {
-        if (state_ == State_Stopped) pin_->activate();
+        if (state_ == State_Stopped) {
+            HRESULT hr = pin_->activate();
+            if (FAILED(hr)) return hr;
+        }
         start_time_ = start;
         state_ = State_Running;
         return S_OK;
@@ -652,46 +678,87 @@ STDMETHODIMP DShowPin::Disconnect() {
     return S_OK;
 }
 
-void DShowPin::activate() {
+HRESULT DShowPin::activate() {
     std::lock_guard<std::mutex> lock(mutex_);
-    if (!connected_ || thread_) return;
-    allocator_->Commit();
-    stop_event_ = CreateEventW(nullptr, TRUE, FALSE, nullptr);
-    thread_ = CreateThread(nullptr, 0, &DShowPin::thread_main, this, 0, nullptr);
+    if (!connected_ || thread_) return S_OK;
+    if (!allocator_) return VFW_E_NO_ALLOCATOR;
+
+    HRESULT hr = allocator_->Commit();
+    if (FAILED(hr)) return hr;
+
+    HANDLE ev = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+    if (!ev) {
+        const DWORD err = GetLastError();
+        allocator_->Decommit();
+        return err ? HRESULT_FROM_WIN32(err) : E_FAIL;
+    }
+
+    auto stop = std::make_shared<StopSignal>(ev);
+    auto* launch = new (std::nothrow) ThreadLaunch{this, stop};
+    if (!launch) {
+        allocator_->Decommit();
+        return E_OUTOFMEMORY;
+    }
+
+    // Keep the filter (and its pin/feeder) alive until thread_main exits, even if a
+    // misbehaving downstream Receive() blocks past deactivate()'s wait timeout.
+    static_cast<IBaseFilter*>(filter_)->AddRef();
+    HANDLE th = CreateThread(nullptr, 0, &DShowPin::thread_main, launch, 0, nullptr);
+    if (!th) {
+        const DWORD err = GetLastError();
+        static_cast<IBaseFilter*>(filter_)->Release();
+        delete launch;
+        allocator_->Decommit();
+        return err ? HRESULT_FROM_WIN32(err) : E_FAIL;
+    }
+
+    stop_signal_ = std::move(stop);
+    thread_ = th;
+    return S_OK;
 }
 
 void DShowPin::deactivate() {
-    HANDLE thread;
-    HANDLE stop;
-    IMemAllocator* allocator;
+    HANDLE thread = nullptr;
+    std::shared_ptr<StopSignal> stop;
+    IMemAllocator* allocator = nullptr;
     {
         std::lock_guard<std::mutex> lock(mutex_);
         if (!thread_) return;
         thread = thread_;
-        stop = stop_event_;
+        stop = std::move(stop_signal_);
         allocator = allocator_;
+        if (allocator) allocator->AddRef();
         thread_ = nullptr;
-        stop_event_ = nullptr;
     }
-    SetEvent(stop);
-    if (allocator) allocator->Decommit();  // releases a GetBuffer that waits for a free sample
+    if (stop) stop->signal();
+    if (allocator) {
+        allocator->Decommit();  // releases a GetBuffer that waits for a free sample
+        allocator->Release();
+    }
+    // Wait for clean shutdown; if a stuck downstream filter delays exit past 5 s, the thread
+    // still holds its own filter ref and shared_ptr<StopSignal>, preventing use-after-free.
     WaitForSingleObject(thread, 5000);
     CloseHandle(thread);
-    CloseHandle(stop);
 }
 
-DWORD WINAPI DShowPin::thread_main(LPVOID self) {
-    CoInitializeEx(nullptr, COINIT_MULTITHREADED);
-    static_cast<DShowPin*>(self)->run();
-    CoUninitialize();
+DWORD WINAPI DShowPin::thread_main(LPVOID arg) {
+    std::unique_ptr<ThreadLaunch> launch(static_cast<ThreadLaunch*>(arg));
+    DShowPin* pin = launch->pin;
+    auto stop = std::move(launch->stop);
+    launch.reset();
+
+    const HRESULT com_hr = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+    pin->run(stop);
+    if (SUCCEEDED(com_hr)) CoUninitialize();
+    static_cast<IBaseFilter*>(pin->filter_)->Release();
     return 0;
 }
 
-void DShowPin::run() {
-    IPin* peer;
-    IMemInputPin* input;
-    IMemAllocator* allocator;
-    HANDLE stop;
+void DShowPin::run(const std::shared_ptr<StopSignal>& stop_signal) {
+    IPin* peer = nullptr;
+    IMemInputPin* input = nullptr;
+    IMemAllocator* allocator = nullptr;
+    HANDLE stop = stop_signal ? stop_signal->event : nullptr;
     Mode mode;
     bool top_down;
     {
@@ -699,10 +766,23 @@ void DShowPin::run() {
         peer = connected_;
         input = mem_input_;
         allocator = allocator_;
-        stop = stop_event_;
+        if (peer) peer->AddRef();
+        if (input) input->AddRef();
+        if (allocator) allocator->AddRef();
         mode = active_;
         top_down = rgb_top_down_;
     }
+    struct ComReleaseGuard {
+        IPin* p;
+        IMemInputPin* i;
+        IMemAllocator* a;
+        ~ComReleaseGuard() {
+            if (a) a->Release();
+            if (i) i->Release();
+            if (p) p->Release();
+        }
+    } guard{peer, input, allocator};
+
     if (!peer || !input || !allocator || !stop) return;
     peer->NewSegment(0, 0x7fffffffffffffffLL, 1.0);
 

@@ -123,7 +123,9 @@ class PwBackend final : public Backend {
 public:
     PwBackend(const PwApi* api, const Config& cfg) : api_(api), cfg_(cfg), name_(cfg.device.name) {
         // Until the first frame arrives consumers get black.
-        latest_.resize(pix::nv12_size(cfg_.width, cfg_.height));
+        const size_t frame_bytes = pix::nv12_size(cfg_.width, cfg_.height);
+        latest_.resize(frame_bytes);
+        staging_.resize(frame_bytes);
         pix::nv12_black(latest_.data(), cfg_.width, latest_.data() + static_cast<size_t>(cfg_.width) * cfg_.height, cfg_.width, cfg_.width, cfg_.height);
         std::memset(&events_, 0, sizeof(events_));
         events_.version = PW_VERSION_STREAM_EVENTS;
@@ -241,11 +243,14 @@ public:
         uint8_t* uv = y + static_cast<size_t>(f.width) * f.height;
         pix::to_nv12(f, y, f.width, uv, f.width);
 
-        // The negotiated stream size is fixed; other sizes are scaled to fit (hot resolution changes).
-        std::lock_guard<std::mutex> frame_lock(frame_mutex_);
+        // Convert and scale completely off frame_mutex_ into staging_, then swap pointers in O(1)
+        // so PipeWire's realtime process callback never blocks behind pixel conversion or scaling.
         pix::Nv12View src{y, f.width, uv, f.width, f.width, f.height};
-        pix::Nv12Target dst{latest_.data(), cfg_.width, latest_.data() + static_cast<size_t>(cfg_.width) * cfg_.height, cfg_.width, cfg_.width, cfg_.height};
+        pix::Nv12Target dst{staging_.data(), cfg_.width, staging_.data() + static_cast<size_t>(cfg_.width) * cfg_.height, cfg_.width, cfg_.width, cfg_.height};
         pix::nv12_fit(src, dst);
+
+        std::lock_guard<std::mutex> frame_lock(frame_mutex_);
+        latest_.swap(staging_);
         return SHARPCAM_OK;
     }
 
@@ -341,6 +346,7 @@ private:
 
     std::mutex push_mutex_;
     std::vector<uint8_t> scratch_;
+    std::vector<uint8_t> staging_;
     std::mutex frame_mutex_;
     std::vector<uint8_t> latest_;
 };

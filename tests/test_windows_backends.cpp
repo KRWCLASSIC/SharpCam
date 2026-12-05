@@ -475,3 +475,105 @@ TEST(dshow_filter_delivers_nv12_yuy2_and_rgb32_samples) {
     }
     filter->Release();
 }
+
+namespace {
+
+class FailingCommitAllocator final : public sc::win::ComObject<IMemAllocator> {
+public:
+    STDMETHODIMP SetProperties(ALLOCATOR_PROPERTIES* req, ALLOCATOR_PROPERTIES* actual) override {
+        if (!req || !actual) return E_POINTER;
+        *actual = *req;
+        return S_OK;
+    }
+    STDMETHODIMP GetProperties(ALLOCATOR_PROPERTIES* props) override {
+        if (!props) return E_POINTER;
+        std::memset(props, 0, sizeof(*props));
+        return S_OK;
+    }
+    STDMETHODIMP Commit() override { return E_OUTOFMEMORY; }
+    STDMETHODIMP Decommit() override { return S_OK; }
+    STDMETHODIMP GetBuffer(IMediaSample**, REFERENCE_TIME*, REFERENCE_TIME*, DWORD) override { return E_FAIL; }
+    STDMETHODIMP ReleaseBuffer(IMediaSample*) override { return S_OK; }
+};
+
+class FailingAllocatorSink final : public sc::win::ComObject<IPin, IMemInputPin> {
+public:
+    STDMETHODIMP Connect(IPin*, const AM_MEDIA_TYPE*) override { return E_UNEXPECTED; }
+    STDMETHODIMP ReceiveConnection(IPin* pin, const AM_MEDIA_TYPE*) override {
+        peer_ = pin;
+        return S_OK;
+    }
+    STDMETHODIMP Disconnect() override {
+        peer_ = nullptr;
+        return S_OK;
+    }
+    STDMETHODIMP ConnectedTo(IPin** p) override {
+        *p = peer_;
+        return peer_ ? S_OK : VFW_E_NOT_CONNECTED;
+    }
+    STDMETHODIMP ConnectionMediaType(AM_MEDIA_TYPE*) override { return E_NOTIMPL; }
+    STDMETHODIMP QueryPinInfo(PIN_INFO*) override { return E_NOTIMPL; }
+    STDMETHODIMP QueryDirection(PIN_DIRECTION* d) override {
+        *d = PINDIR_INPUT;
+        return S_OK;
+    }
+    STDMETHODIMP QueryId(LPWSTR*) override { return E_NOTIMPL; }
+    STDMETHODIMP QueryAccept(const AM_MEDIA_TYPE*) override { return S_OK; }
+    STDMETHODIMP EnumMediaTypes(IEnumMediaTypes**) override { return E_NOTIMPL; }
+    STDMETHODIMP QueryInternalConnections(IPin**, ULONG*) override { return E_NOTIMPL; }
+    STDMETHODIMP EndOfStream() override { return S_OK; }
+    STDMETHODIMP BeginFlush() override { return S_OK; }
+    STDMETHODIMP EndFlush() override { return S_OK; }
+    STDMETHODIMP NewSegment(REFERENCE_TIME, REFERENCE_TIME, double) override { return S_OK; }
+    STDMETHODIMP GetAllocator(IMemAllocator** out) override {
+        *out = new FailingCommitAllocator();
+        return S_OK;
+    }
+    STDMETHODIMP NotifyAllocator(IMemAllocator*, BOOL) override { return S_OK; }
+    STDMETHODIMP GetAllocatorRequirements(ALLOCATOR_PROPERTIES*) override { return E_NOTIMPL; }
+    STDMETHODIMP Receive(IMediaSample*) override { return S_OK; }
+    STDMETHODIMP ReceiveMultiple(IMediaSample**, long, long* done) override {
+        *done = 0;
+        return E_NOTIMPL;
+    }
+    STDMETHODIMP ReceiveCanBlock() override { return S_FALSE; }
+
+private:
+    IPin* peer_ = nullptr;
+};
+
+}  // namespace
+
+TEST(dshow_filter_propagates_allocator_commit_failure) {
+    Env env;
+    CHECK(SUCCEEDED(CoInitializeEx(nullptr, COINIT_MULTITHREADED)) || true);
+
+    const GUID clsid = {0x3f2504e0, 0x4f89, 0x11d3, {0x9a, 0x0c, 0x03, 0x05, 0xe8, 0x2c, 0x33, 0x03}};
+    IUnknown* unknown = sc::create_dshow_filter(clsid, kUuid);
+    IBaseFilter* filter = nullptr;
+    CHECK(SUCCEEDED(unknown->QueryInterface(IID_PPV_ARGS(&filter))));
+    unknown->Release();
+    if (!filter) return;
+
+    IEnumPins* pins = nullptr;
+    filter->EnumPins(&pins);
+    IPin* pin = nullptr;
+    ULONG n = 0;
+    pins->Next(1, &pin, &n);
+    pins->Release();
+
+    auto* sink = new FailingAllocatorSink();
+    CHECK(SUCCEEDED(pin->Connect(static_cast<IPin*>(sink), nullptr)));
+    CHECK_EQ(filter->Pause(), E_OUTOFMEMORY);
+    FILTER_STATE st = State_Running;
+    CHECK_EQ(filter->GetState(0, &st), S_OK);
+    CHECK_EQ(st, State_Stopped);
+    CHECK_EQ(filter->Run(0), E_OUTOFMEMORY);
+    CHECK_EQ(filter->GetState(0, &st), S_OK);
+    CHECK_EQ(st, State_Stopped);
+
+    pin->Disconnect();
+    sink->Release();
+    pin->Release();
+    filter->Release();
+}
